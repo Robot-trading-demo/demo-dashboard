@@ -329,33 +329,34 @@ def _recuperer_logs_distants_vps(worker_base_url: str, max_lignes: int = 12) -> 
 
 def _lire_queues_logs(base_dir: str, fichiers: list[str], max_lignes: int = 12, worker_base_url: str = "") -> dict[str, list[str]]:
     resultat = {}
-    besoin_vps = False
     for nom in fichiers:
         chemin = os.path.join(base_dir, nom)
-        if os.path.exists(chemin):
+        if os.path.exists(chemin) and os.path.isfile(chemin) and os.path.getsize(chemin) > 0:
             try:
                 with open(chemin, "r", encoding="utf-8", errors="replace") as f:
-                    lignes = [ln.rstrip("\r\n") for ln in f.readlines()[-max_lignes:]]
+                    lignes = [ln.replace("\x00", "").rstrip("\r\n").strip() for ln in f.readlines()[-max_lignes:]]
+                lignes = [ln for ln in lignes if ln]
                 if lignes:
-                    resultat[nom] = lignes
-                else:
-                    resultat[nom] = ["(fichier vide)"]
-                    besoin_vps = True
+                    resultat[nom] = lignes[-max_lignes:]
             except Exception as exc:
                 resultat[nom] = [f"Erreur lecture: {exc}"]
-                besoin_vps = True
-        else:
-            resultat[nom] = ["Fichier non présent localement"]
-            besoin_vps = True
 
-    if besoin_vps:
-        distant = _recuperer_logs_distants_vps(worker_base_url or URL_API_VPS_BASE, max_lignes=max_lignes)
-        queues_dist = distant.get("queues", {}) if isinstance(distant.get("queues"), dict) else {}
-        for nom in fichiers:
-            if resultat.get(nom) in (["Fichier non présent localement"], ["(fichier vide)"]) and isinstance(queues_dist.get(nom), list) and queues_dist[nom]:
-                resultat[nom] = queues_dist[nom]
+    distant = _recuperer_logs_distants_vps(worker_base_url or URL_API_VPS_BASE, max_lignes=max_lignes)
+    queues_dist = distant.get("queues", {}) if isinstance(distant.get("queues"), dict) else {}
+    for nom_d, lignes_d in queues_dist.items():
+        if nom_d not in fichiers:
+            continue
+        if isinstance(lignes_d, list) and lignes_d:
+            propres = [
+                str(x).replace("\x00", "").strip()
+                for x in lignes_d
+                if str(x).replace("\x00", "").strip()
+                and "Fichier non présent" not in str(x)
+                and "(fichier vide)" not in str(x)
+            ]
+            if propres:
+                resultat[nom_d] = propres[-max_lignes:]
     return resultat
-
 
 def _lire_slippage_recent(chemin_jsonl: str, limite: int = 10, worker_base_url: str = "") -> list[dict]:
     rows = []
@@ -519,23 +520,28 @@ def rendre_observabilite_et_latence(base_dir: str = None, api_base_url: str = No
     st.markdown("---")
     st.markdown("### 📜 Flux de Logs Rotatifs & Décisions")
     if filtre_flux == "Worker & Exécution":
-        fichiers_cibles = ["worker_general.log", "worker_orders.log", "worker_errors.log", "logs_decisions.txt"]
+        fichiers_cibles = ["logs_decisions.txt", "worker.log", "worker_general.log", "worker_orders.log", "worker_errors.log"]
     elif filtre_flux == "API & Décisions":
-        fichiers_cibles = ["api_general.log", "api_orders.log", "api_errors.log", "logs_decisions.txt"]
+        fichiers_cibles = ["logs_decisions.txt", "flask_comptes.log", "api_general.log", "api_orders.log", "api_errors.log"]
     else:
         fichiers_cibles = [
+            "logs_decisions.txt",
+            "flask_comptes.log",
+            "worker.log",
+            "cloudflared.log",
             "worker_general.log",
             "worker_orders.log",
             "worker_errors.log",
             "api_general.log",
             "api_orders.log",
             "api_errors.log",
-            "logs_decisions.txt",
         ]
 
     queues = _lire_queues_logs(dossier, fichiers_cibles, max_lignes=int(nb_lignes_log), worker_base_url=worker_url)
+    if not queues:
+        st.info("Aucun journal actif disponible pour le moment.")
     for nom_f, lignes_f in queues.items():
-        with st.expander(f"📄 {nom_f} (dernières {len(lignes_f)} lignes)", expanded=(nom_f in ("worker_errors.log", "api_errors.log"))):
+        with st.expander(f"📄 {nom_f} (dernières {len(lignes_f)} lignes)", expanded=(nom_f in ("logs_decisions.txt", "worker.log", "worker_errors.log", "api_errors.log"))):
             st.code("\n".join(lignes_f), language="text")
 
     st.markdown("---")
