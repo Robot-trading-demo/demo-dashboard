@@ -166,17 +166,23 @@ FICHIER_OBSERVATIONS_SANS_TRADE = os.path.join(BASE_DIR, "observations_sans_trad
 FICHIER_SUIVI_CYCLES_VENTE = os.path.join(BASE_DIR, "suivi_cycles_vente_atteinte.json")
 FICHIER_README_TECHNIQUE = os.path.join(BASE_DIR, "README.md")
 
-URL_API_VPS_BASE = os.getenv("URL_API_VPS_BASE", "http://37.59.105.111:5000").rstrip("/")
-URL_API_DECISIONS_VPS = os.getenv("URL_API_DECISIONS_VPS", f"{URL_API_VPS_BASE}/api/decisions")
-URL_API_JEU_VPS = os.getenv("URL_API_JEU_VPS", f"{URL_API_VPS_BASE}/api/jeu")
-URL_API_OBSERVATIONS_VPS = os.getenv("URL_API_OBSERVATIONS_VPS", f"{URL_API_VPS_BASE}/api/observations-sans-trade")
-URL_API_SUIVI_VENTES_VPS = os.getenv("URL_API_SUIVI_VENTES_VPS", f"{URL_API_VPS_BASE}/api/suivi-cycles-vente")
-URL_API_OBS_SANS_TRADE_VPS = os.getenv("URL_API_OBS_SANS_TRADE_VPS", f"{URL_API_VPS_BASE}/api/observations-sans-trade")
+URL_API_VPS_BASE = _lire_secret_patch("URL_API_VPS_BASE", _vps_api_url or "http://37.59.105.111:5000").rstrip("/")
+URL_API_DECISIONS_VPS = _lire_secret_patch("URL_API_DECISIONS_VPS", f"{URL_API_VPS_BASE}/api/decisions")
+URL_API_JEU_VPS = _lire_secret_patch("URL_API_JEU_VPS", f"{URL_API_VPS_BASE}/api/jeu")
+URL_API_OBSERVATIONS_VPS = _lire_secret_patch("URL_API_OBSERVATIONS_VPS", f"{URL_API_VPS_BASE}/api/observations-sans-trade")
+URL_API_SUIVI_VENTES_VPS = _lire_secret_patch("URL_API_SUIVI_VENTES_VPS", f"{URL_API_VPS_BASE}/api/suivi-cycles-vente")
+URL_API_OBS_SANS_TRADE_VPS = _lire_secret_patch("URL_API_OBS_SANS_TRADE_VPS", f"{URL_API_VPS_BASE}/api/observations-sans-trade")
 
 
 def _resoudre_url_vps_publique(chemin: str) -> str:
     try:
-        base = _vps_api_url or _lire_secret_patch("VPS_API_URL", _lire_secret_patch("API_VPS_URL", "")).rstrip("/")
+        base = (
+            _vps_api_url
+            or _lire_secret_patch("VPS_API_URL", "")
+            or _lire_secret_patch("API_VPS_URL", "")
+            or _lire_secret_patch("URL_API_VPS_BASE", "")
+            or URL_API_VPS_BASE
+        ).rstrip("/")
         if base and not any(h in base for h in ("127.0.0.1", "localhost", "0.0.0.0")):
             if not chemin.startswith("/"):
                 chemin = "/" + chemin
@@ -512,29 +518,75 @@ def formater_date_maj_courte(maj_str):
     return s[:11]
 
 
+def _extraire_dict_obs_candidat(obj):
+    if not isinstance(obj, dict) or not obj:
+        return {}
+    cles_obs = (
+        "shadow_evalues",
+        "faux_positifs_evites",
+        "opportunites_manquees",
+        "opportunites_nettes_manquees",
+        "par_actif",
+        "regimes_compteur",
+        "analyse_enrichie",
+        "maj",
+    )
+    if any(k in obj for k in cles_obs):
+        if any(obj.get(k) not in (None, {}, [], "", 0) for k in cles_obs):
+            return obj
+    return {}
+
+
 def extraire_observations_depuis_payload(payload):
     if not isinstance(payload, dict) or not payload:
         return {}
-    for cle in ("observations_sans_trade", "observations", "sans_trade", "shadow_observations", "data"):
-        sous = payload.get(cle)
-        if isinstance(sous, dict) and sous:
-            if any(k in sous for k in ("shadow_evalues", "faux_positifs_evites", "opportunites_manquees", "par_actif", "regimes_compteur", "analyse_enrichie")):
-                return sous
-    if any(k in payload for k in ("shadow_evalues", "faux_positifs_evites", "opportunites_manquees", "par_actif", "regimes_compteur", "analyse_enrichie")):
-        return payload
-    return {}
+
+    chemins_prioritaires = (
+        ("observations_sans_trade",),
+        ("observations",),
+        ("sans_trade",),
+        ("shadow_observations",),
+        ("apprentissage_sans_trade",),
+        ("data", "observations_sans_trade"),
+        ("data", "observations"),
+        ("data",),
+        ("etat", "observations_sans_trade"),
+        ("etat", "observations"),
+    )
+    for chemin in chemins_prioritaires:
+        cur = payload
+        ok = True
+        for step in chemin:
+            if isinstance(cur, dict) and step in cur:
+                cur = cur[step]
+            else:
+                ok = False
+                break
+        if ok and isinstance(cur, dict):
+            extrait = _extraire_dict_obs_candidat(cur)
+            if extrait:
+                return extrait
+
+    return _extraire_dict_obs_candidat(payload)
 
 
 def _urls_obs_rapides_patch() -> list[str]:
     out = []
-    for env_k in ("URL_API_OBS_SANS_TRADE_VPS", "URL_API_OBSERVATIONS_VPS", "VPS_API_URL", "URL_API_VPS_BASE"):
-        val = str(os.getenv(env_k, "") or "").strip().rstrip("/")
+    for cle in (
+        "URL_API_OBS_SANS_TRADE_VPS",
+        "URL_API_OBSERVATIONS_VPS",
+        "VPS_API_URL",
+        "API_VPS_URL",
+        "URL_API_VPS_BASE",
+        "API_URL",
+    ):
+        val = _lire_secret_patch(cle, "").strip().rstrip("/")
         if val:
-            if "/api/" in val:
+            if "/api/" in val or "/mlops/" in val:
                 if val not in out:
                     out.append(val)
             else:
-                for ep in ("/api/observations-sans-trade", "/api/observations", "/api/decisions"):
+                for ep in ("/api/observations-sans-trade", "/api/observations", "/api/decisions", "/api/jeu"):
                     u = f"{val}{ep}"
                     if u not in out:
                         out.append(u)
@@ -542,21 +594,18 @@ def _urls_obs_rapides_patch() -> list[str]:
 
 
 def obtenir_urls_observations_candidates():
-    _rapides = _urls_obs_rapides_patch()
-    if _rapides:
-        return _rapides
-    _cands_pub = []
-    for _ep_obs in ("/api/observations-sans-trade", "/api/observations", "/api/decisions"):
+    urls = []
+    for u in _urls_obs_rapides_patch():
+        if u and u not in urls:
+            urls.append(u)
+
+    for _ep_obs in ("/api/observations-sans-trade", "/api/observations", "/api/decisions", "/api/jeu"):
         _u_cand = _resoudre_url_vps_publique(_ep_obs)
-        if _u_cand and _u_cand not in _cands_pub:
-            _cands_pub.append(_u_cand)
-    if _cands_pub:
-        return _cands_pub
-    if _est_sur_streamlit_cloud():
-        return []
+        if _u_cand and _u_cand not in urls:
+            urls.append(_u_cand)
+
     base_custom = str(st.session_state.get("url_api_obs_override", "") or "").strip().rstrip("/")
     bases = [b for b in (base_custom, URL_API_VPS_BASE) if b]
-    urls = []
     for b in bases:
         for path in ("/api/observations-sans-trade", "/api/observations", "/api/decisions", "/api/jeu"):
             full_u = f"{b}{path}"
@@ -686,17 +735,22 @@ def extraire_resume_decisions_vente_et_agents(entry, agent_live=None):
 
 
 def charger_observations_sans_trade_dashboard():
-    obs = charger_json(FICHIER_OBSERVATIONS_SANS_TRADE, {})
-    source_util = "fichier local" if (isinstance(obs, dict) and obs) else "aucune"
+    obs_local = charger_json(FICHIER_OBSERVATIONS_SANS_TRADE, {})
+    obs = _extraire_dict_obs_candidat(obs_local) if isinstance(obs_local, dict) else {}
+    source_util = "fichier local" if obs else "aucune"
     diagnostics_urls = []
 
-    if not isinstance(obs, dict) or not obs:
+    if not obs:
         for url_cand in obtenir_urls_observations_candidates():
             try:
-                resp = _req_get_memo(url_cand, 3)
+                resp = _req_get_memo(url_cand, 4.0)
                 info_u = f"{url_cand} -> HTTP {resp.status_code}"
                 if resp.status_code == 200:
-                    data_api = resp.json()
+                    try:
+                        data_api = resp.json()
+                    except Exception as exc_json:
+                        diagnostics_urls.append(f"{info_u} (JSON invalide: {exc_json})")
+                        continue
                     extrait = extraire_observations_depuis_payload(data_api if isinstance(data_api, dict) else {})
                     if extrait:
                         obs = extrait
@@ -704,10 +758,10 @@ def charger_observations_sans_trade_dashboard():
                         info_u += " (OK)"
                         diagnostics_urls.append(info_u)
                         break
-                    info_u += " (200 sans clé observations)"
+                    info_u += " (200 sans données d'observation)"
                 diagnostics_urls.append(info_u)
             except Exception as exc_req:
-                diagnostics_urls.append(f"{url_cand} -> Erreur: {exc_req}")
+                diagnostics_urls.append(f"{url_cand} -> Erreur: {type(exc_req).__name__}: {exc_req}")
 
     if not isinstance(obs, dict):
         obs = {}
@@ -1418,7 +1472,7 @@ def rendre_onglet_analyse_et_simulation(obs_source, agents_source, mode_ac_sourc
     # --- 4. DIAGNOSTICS MLOPS & RISQUE QUANTITATIF (AFFICHAGE LISIBLE) ---
     st.markdown("---")
     st.markdown("### 🔍 Surveillance MLOps & Gestion du Risque")
-    api_url_diag = os.getenv("API_URL", "https://robot-trading-ala5.onrender.com").rstrip("/")
+    api_url_diag = _lire_secret_patch("API_URL", "https://robot-trading-ala5.onrender.com").rstrip("/")
 
     col_d1, col_d2 = st.columns(2)
     with col_d1:
@@ -1813,7 +1867,7 @@ with zone_principale.container():
     elif menu_selection == "📡 Observabilité & Latence":
         rendre_observabilite_et_latence(
             base_dir=BASE_DIR,
-            api_base_url=os.getenv("API_URL", "https://robot-trading-ala5.onrender.com"),
+            api_base_url=_lire_secret_patch("API_URL", "https://robot-trading-ala5.onrender.com"),
             worker_base_url=URL_API_VPS_BASE,
         )
 
