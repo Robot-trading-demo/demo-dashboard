@@ -303,23 +303,61 @@ def rendre_onglet_readme_technique():
     st.markdown(contenu_md)
 
 
-def _lire_queues_logs(base_dir: str, fichiers: list[str], max_lignes: int = 12) -> dict[str, list[str]]:
+def _recuperer_logs_distants_vps(worker_base_url: str, max_lignes: int = 12) -> dict:
+    bases = []
+    for cand in (
+        worker_base_url,
+        URL_API_VPS_BASE,
+        _resoudre_url_vps_publique(""),
+        _lire_secret_patch("VPS_API_URL", ""),
+        _lire_secret_patch("URL_API_VPS_BASE", ""),
+    ):
+        b = str(cand or "").strip().rstrip("/")
+        if b and not any(h in b for h in ("127.0.0.1", "localhost", "0.0.0.0")) and b not in bases:
+            bases.append(b)
+    for b in bases:
+        try:
+            resp = requests.get(f"{b}/api/logs", params={"max_lignes": int(max_lignes)}, timeout=3.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            continue
+    return {}
+
+
+def _lire_queues_logs(base_dir: str, fichiers: list[str], max_lignes: int = 12, worker_base_url: str = "") -> dict[str, list[str]]:
     resultat = {}
+    besoin_vps = False
     for nom in fichiers:
         chemin = os.path.join(base_dir, nom)
         if os.path.exists(chemin):
             try:
                 with open(chemin, "r", encoding="utf-8", errors="replace") as f:
                     lignes = [ln.rstrip("\r\n") for ln in f.readlines()[-max_lignes:]]
-                resultat[nom] = lignes if lignes else ["(fichier vide)"]
+                if lignes:
+                    resultat[nom] = lignes
+                else:
+                    resultat[nom] = ["(fichier vide)"]
+                    besoin_vps = True
             except Exception as exc:
                 resultat[nom] = [f"Erreur lecture: {exc}"]
+                besoin_vps = True
         else:
             resultat[nom] = ["Fichier non présent localement"]
+            besoin_vps = True
+
+    if besoin_vps:
+        distant = _recuperer_logs_distants_vps(worker_base_url or URL_API_VPS_BASE, max_lignes=max_lignes)
+        queues_dist = distant.get("queues", {}) if isinstance(distant.get("queues"), dict) else {}
+        for nom in fichiers:
+            if resultat.get(nom) in (["Fichier non présent localement"], ["(fichier vide)"]) and isinstance(queues_dist.get(nom), list) and queues_dist[nom]:
+                resultat[nom] = queues_dist[nom]
     return resultat
 
 
-def _lire_slippage_recent(chemin_jsonl: str, limite: int = 10) -> list[dict]:
+def _lire_slippage_recent(chemin_jsonl: str, limite: int = 10, worker_base_url: str = "") -> list[dict]:
     rows = []
     if chemin_jsonl and os.path.exists(chemin_jsonl):
         try:
@@ -346,6 +384,11 @@ def _lire_slippage_recent(chemin_jsonl: str, limite: int = 10) -> list[dict]:
                     continue
         except Exception:
             pass
+    if not rows:
+        distant = _recuperer_logs_distants_vps(worker_base_url or URL_API_VPS_BASE, max_lignes=limite)
+        slip_dist = distant.get("slippage", [])
+        if isinstance(slip_dist, list):
+            rows = [r for r in slip_dist if isinstance(r, dict)][:limite]
     return rows
 
 
@@ -467,7 +510,7 @@ def rendre_observabilite_et_latence(base_dir: str = None, api_base_url: str = No
 
     st.markdown("---")
     st.markdown("### 📉 Journal de Slippage d'Exécution")
-    slippage_rows = _lire_slippage_recent(os.path.join(dossier, "journal_slippage.jsonl"), limite=10)
+    slippage_rows = _lire_slippage_recent(os.path.join(dossier, "journal_slippage.jsonl"), limite=10, worker_base_url=worker_url)
     if slippage_rows:
         st.dataframe(pd.DataFrame(slippage_rows), use_container_width=True, hide_index=True)
     else:
@@ -490,7 +533,7 @@ def rendre_observabilite_et_latence(base_dir: str = None, api_base_url: str = No
             "logs_decisions.txt",
         ]
 
-    queues = _lire_queues_logs(dossier, fichiers_cibles, max_lignes=int(nb_lignes_log))
+    queues = _lire_queues_logs(dossier, fichiers_cibles, max_lignes=int(nb_lignes_log), worker_base_url=worker_url)
     for nom_f, lignes_f in queues.items():
         with st.expander(f"📄 {nom_f} (dernières {len(lignes_f)} lignes)", expanded=(nom_f in ("worker_errors.log", "api_errors.log"))):
             st.code("\n".join(lignes_f), language="text")
@@ -766,6 +809,14 @@ def charger_observations_sans_trade_dashboard():
                 diagnostics_urls.append(info_u)
             except Exception as exc_req:
                 diagnostics_urls.append(f"{url_cand} -> Erreur: {type(exc_req).__name__}: {exc_req}")
+
+    if not obs:
+        distant_logs = _recuperer_logs_distants_vps(URL_API_VPS_BASE, max_lignes=25)
+        if isinstance(distant_logs, dict):
+            extrait_d = extraire_observations_depuis_payload(distant_logs)
+            if extrait_d:
+                obs = extrait_d
+                source_util = f"{URL_API_VPS_BASE}/api/logs"
 
     if not isinstance(obs, dict):
         obs = {}
