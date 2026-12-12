@@ -459,7 +459,11 @@ def rendre_observabilite_et_latence(base_dir: str = None, api_base_url: str = No
             "Boucle courte bornée & contrôle de slippage",
         },
     ]
-    st.dataframe(pd.DataFrame(politique_rows), use_container_width=True, hide_index=True)
+    politique_rows_propres = [r for r in (politique_rows or []) if isinstance(r, dict)]
+    if politique_rows_propres:
+        st.dataframe(pd.DataFrame(politique_rows_propres), use_container_width=True, hide_index=True)
+    else:
+        st.info("Aucune donnée de politique de latence disponible pour le moment.")
 
     st.markdown("---")
     st.markdown("### 📉 Journal de Slippage d'Exécution")
