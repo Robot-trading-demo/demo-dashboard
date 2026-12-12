@@ -164,6 +164,7 @@ FICHIER_ETAT_SLOTS = os.path.join(BASE_DIR, "etat_slots.json")
 FICHIER_ETAT_ANTI_CRISE = os.path.join(BASE_DIR, "etat_mode_anti_crise.json")
 FICHIER_OBSERVATIONS_SANS_TRADE = os.path.join(BASE_DIR, "observations_sans_trade.json")
 FICHIER_SUIVI_CYCLES_VENTE = os.path.join(BASE_DIR, "suivi_cycles_vente_atteinte.json")
+FICHIER_README_TECHNIQUE = os.path.join(BASE_DIR, "README.md")
 
 URL_API_VPS_BASE = os.getenv("URL_API_VPS_BASE", "http://37.59.105.111:5000").rstrip("/")
 URL_API_DECISIONS_VPS = os.getenv("URL_API_DECISIONS_VPS", f"{URL_API_VPS_BASE}/api/decisions")
@@ -257,6 +258,243 @@ def charger_json(chemin, valeur_defaut=None):
         except Exception:
             pass
     return valeur_defaut
+
+
+def charger_readme_technique() -> tuple[str, str]:
+    if os.path.exists(FICHIER_README_TECHNIQUE):
+        try:
+            with open(FICHIER_README_TECHNIQUE, "r", encoding="utf-8") as f:
+                contenu = f.read().strip()
+            if contenu:
+                return contenu, FICHIER_README_TECHNIQUE
+        except Exception:
+            pass
+    readme_repli = """# Quantitative & Multi-Agent Trading System
+
+Architecture logicielle modulaire orientée exécution quantitative, analyse multi-agents, apprentissage continu, observabilité et supervision temps réel.
+
+## Architecture globale
+
+- **Moteur d'exécution & supervision (Worker)** : boucle asynchrone/threadée orchestrant l'analyse de marché, la gestion du risque, le routage d'ordres, la mesure de slippage, la journalisation rotative et l'exposition d'une API REST (Flask).
+- **Couche API, RAG & Orchestration (Gateway)** : service FastAPI exposant des endpoints de monitoring et d'évaluation, un serveur d'outils standardisé (MCP / SSE), un graphe d'agents avec mémoire (LangGraph) et l'intégration de bases vectorielles / graphes (Qdrant, Neo4j).
+- **Interface de supervision (Dashboard)** : application interactive (Streamlit) dédiée à la visualisation multi-poches, au suivi des positions, à l'analyse des performances nettes de frais, à l'inspection des régimes/observations, à l'observabilité/latence et aux contrôles opérationnels.
+
+## Domaines techniques couverts
+
+- **Ingénierie Python & Concurrence** : architecture multi-threads, synchronisation par verrous (`threading.Lock`), sérialisation JSON/JSONL, gestion d'environnement et configuration par variables/secrets.
+- **Intégration de marchés & exécution** : connexion aux APIs de courtage et de données de marché (REST & SDK), gestion des ordres, contrôle de slippage, filtrage d'impulsions et de liquidité/poussières, et prise en compte des frais de transaction.
+- **Systèmes multi-agents & décision quantitative** : évaluation multicritères (momentum, volatilité/ATR, régimes de marché, corrélations inter-marchés, seuils dynamiques, garde-fous anti-perte et suivi de cycles).
+- **Apprentissage & évaluation** : suivi d'efficacité des signaux, analyse des cas hors-exécution (shadow/observations), évaluation post-clôture et boucles de ré-entraînement planifiées.
+- **Observabilité, fiabilité & MLOps** : logs rotatifs multi-flux, suivi de latence HTTP, alertes critiques multi-canaux, mécanismes de repli/dégradation gracieuse, sauvegardes et contrôles de sécurité (kill-switch)."""
+    return readme_repli, "Synthèse intégrée (README.md non trouvé sur disque)"
+
+
+def rendre_onglet_readme_technique():
+    st.subheader("📘 Architecture Technique & Compétences (README)")
+    st.caption("Documentation technique destinée à l'évaluation de l'architecture logicielle, des choix d'ingénierie et des briques MLOps.")
+    contenu_md, source_readme = charger_readme_technique()
+    st.caption(f"Source chargée : `{source_readme}`")
+    st.markdown(contenu_md)
+
+
+def _lire_queues_logs(base_dir: str, fichiers: list[str], max_lignes: int = 12) -> dict[str, list[str]]:
+    resultat = {}
+    for nom in fichiers:
+        chemin = os.path.join(base_dir, nom)
+        if os.path.exists(chemin):
+            try:
+                with open(chemin, "r", encoding="utf-8", errors="replace") as f:
+                    lignes = [ln.rstrip("\r\n") for ln in f.readlines()[-max_lignes:]]
+                resultat[nom] = lignes if lignes else ["(fichier vide)"]
+            except Exception as exc:
+                resultat[nom] = [f"Erreur lecture: {exc}"]
+        else:
+            resultat[nom] = ["Fichier non présent localement"]
+    return resultat
+
+
+def _lire_slippage_recent(chemin_jsonl: str, limite: int = 10) -> list[dict]:
+    rows = []
+    if chemin_jsonl and os.path.exists(chemin_jsonl):
+        try:
+            with open(chemin_jsonl, "r", encoding="utf-8", errors="replace") as f:
+                lignes = f.readlines()[-limite:]
+            for ln in reversed(lignes):
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    obj = json.loads(ln)
+                    if isinstance(obj, dict):
+                        rows.append({
+                            "Horodatage": str(obj.get("timestamp") or obj.get("date") or obj.get("heure") or "—"),
+                            "Actif": str(obj.get("actif") or obj.get("symbol") or "—"),
+                            "Côté": str(obj.get("side") or obj.get("type") or "—"),
+                            "Cours Signal": str(obj.get("cours_signal") or obj.get("prix_signal") or "—"),
+                            "Prix Exécuté": str(obj.get("prix_execute") or obj.get("prix_exec") or "—"),
+                            "Slippage %": str(obj.get("slippage_pct") or "—"),
+                            "Slippage USD": str(obj.get("slippage_usd") or "—"),
+                            "Urgence": str(obj.get("urgence") or "—"),
+                        })
+                except Exception:
+                    continue
+        except Exception:
+            pass
+    return rows
+
+
+def _mesurer_latence_endpoints(urls_cibles: list[str], timeout_sec: float = 3.0) -> list[dict]:
+    mesures = []
+    for url in urls_cibles:
+        if not url:
+            continue
+        t0 = time.perf_counter()
+        statut = "Erreur"
+        code_http = "—"
+        try:
+            resp = requests.get(url, timeout=timeout_sec)
+            duree_ms = (time.perf_counter() - t0) * 1000.0
+            code_http = str(resp.status_code)
+            if resp.status_code == 200:
+                statut = "OK"
+            elif resp.status_code < 500:
+                statut = "Réponse Client"
+            else:
+                statut = "Erreur Serveur"
+        except requests.Timeout:
+            duree_ms = (time.perf_counter() - t0) * 1000.0
+            statut = "Timeout"
+        except Exception as exc:
+            duree_ms = (time.perf_counter() - t0) * 1000.0
+            statut = f"Indisponible ({type(exc).__name__})"
+
+        mesures.append({
+            "Endpoint": url,
+            "Statut": statut,
+            "HTTP": code_http,
+            "Latence (ms)": round(duree_ms, 1),
+            "Seuil 1500 ms": "⚠️ Lent" if duree_ms > 1500.0 else "✅ Nominal",
+        })
+    return mesures
+
+
+def rendre_observabilite_et_latence(base_dir: str = None, api_base_url: str = None, worker_base_url: str = None):
+    dossier = base_dir or BASE_DIR
+    api_url = (api_base_url or _lire_secret_patch("API_URL", "https://robot-trading-ala5.onrender.com")).rstrip("/")
+    worker_url = (worker_base_url or URL_API_VPS_BASE).rstrip("/")
+
+    st.subheader("📡 Observabilité & Latence Système")
+    st.caption("Suivi des temps de réponse, état des flux de télémétrie, slippage d'exécution et journaux opérationnels.")
+
+    col_ctrl1, col_ctrl2, col_ctrl3 = st.columns(3)
+    with col_ctrl1:
+        lancer_sonde = st.button("⚡ Mesurer la latence maintenant", key="btn_mesure_latence_obs", use_container_width=True)
+    with col_ctrl2:
+        nb_lignes_log = st.selectbox("Lignes de log affichées", options=[8, 15, 25], index=0, key="sel_nb_lignes_log_obs")
+    with col_ctrl3:
+        filtre_flux = st.selectbox(
+            "Catégorie de journaux",
+            options=["Tous les flux", "Worker & Exécution", "API & Décisions"],
+            index=0,
+            key="sel_cat_flux_obs",
+        )
+
+    endpoints_a_tester = []
+    for u in (
+        f"{worker_url}/api/decisions" if worker_url else "",
+        f"{worker_url}/api/jeu" if worker_url else "",
+        f"{api_url}/mlops/sante-complete" if api_url else "",
+        f"{api_url}/mlops/risque" if api_url else "",
+    ):
+        if u and u not in endpoints_a_tester:
+            endpoints_a_tester.append(u)
+
+    if lancer_sonde or "obs_latence_cache" not in st.session_state:
+        st.session_state["obs_latence_cache"] = _mesurer_latence_endpoints(endpoints_a_tester, timeout_sec=3.0)
+        st.session_state["obs_latence_ts"] = datetime.now().strftime("%H:%M:%S")
+
+    mesures = st.session_state.get("obs_latence_cache", [])
+    ts_mesure = st.session_state.get("obs_latence_ts", "—")
+    latences_ok = [m["Latence (ms)"] for m in mesures if isinstance(m.get("Latence (ms)"), (int, float)) and m.get("Statut") == "OK"]
+    latence_moy = f"{sum(latences_ok) / len(latences_ok):.1f} ms" if latences_ok else "—"
+    latence_max = f"{max(latences_ok):.1f} ms" if latences_ok else "—"
+    nb_ok = sum(1 for m in mesures if m.get("Statut") == "OK")
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Endpoints OK", f"{nb_ok} / {len(mesures)}")
+    m2.metric("Latence Moyenne (OK)", latence_moy)
+    m3.metric("Latence Max (OK)", latence_max)
+    m4.metric("Dernière Sonde", ts_mesure)
+
+    if mesures:
+        st.dataframe(pd.DataFrame(mesures), use_container_width=True, hide_index=True)
+
+    st.markdown("---")
+    st.markdown("### ⏱️ Politique de Latence, Cache & Timeouts")
+    politique_rows = [
+        {
+            "Couche": "Gateway HTTP (FastAPI)",
+            "Mécanisme": "Middleware X-Process-Time + alerte > 1.5s",
+            "Cible / Seuil": "< 1500 ms (alerte au-delà)",
+        },
+        {
+            "Dashboard (Streamlit)",
+            "Mémoïsation @st.cache_data & @st.fragment",
+            "TTL 6s / 8s / 10s / 15s / 60s selon criticité",
+        },
+        {
+            "Worker (Exécution & Données)",
+            "Session HTTP persistante + cache barres + timeouts",
+            "Cache barres 45s | Timeouts réseau 3s à 15s",
+        },
+        {
+            "Routage d'Ordres",
+            "Suivi d'exécution & recotation d'ordres ouverts",
+            "Boucle courte bornée & contrôle de slippage",
+        },
+    ]
+    st.dataframe(pd.DataFrame(politique_rows), use_container_width=True, hide_index=True)
+
+    st.markdown("---")
+    st.markdown("### 📉 Journal de Slippage d'Exécution")
+    slippage_rows = _lire_slippage_recent(os.path.join(dossier, "journal_slippage.jsonl"), limite=10)
+    if slippage_rows:
+        st.dataframe(pd.DataFrame(slippage_rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("Aucune entrée récente dans `journal_slippage.jsonl` sur cet environnement.")
+
+    st.markdown("---")
+    st.markdown("### 📜 Flux de Logs Rotatifs & Décisions")
+    if filtre_flux == "Worker & Exécution":
+        fichiers_cibles = ["worker_general.log", "worker_orders.log", "worker_errors.log", "logs_decisions.txt"]
+    elif filtre_flux == "API & Décisions":
+        fichiers_cibles = ["api_general.log", "api_orders.log", "api_errors.log", "logs_decisions.txt"]
+    else:
+        fichiers_cibles = [
+            "worker_general.log",
+            "worker_orders.log",
+            "worker_errors.log",
+            "api_general.log",
+            "api_orders.log",
+            "api_errors.log",
+            "logs_decisions.txt",
+        ]
+
+    queues = _lire_queues_logs(dossier, fichiers_cibles, max_lignes=int(nb_lignes_log))
+    for nom_f, lignes_f in queues.items():
+        with st.expander(f"📄 {nom_f} (dernières {len(lignes_f)} lignes)", expanded=(nom_f in ("worker_errors.log", "api_errors.log"))):
+            st.code("\n".join(lignes_f), language="text")
+
+    st.markdown("---")
+    st.markdown("### 🚨 Canaux d'Alerte & État d'Urgence")
+    etat_sys = charger_json(FICHIER_SYSTEME_ETAT, {})
+    kill_actif = bool(etat_sys.get("kill_switch", False)) if isinstance(etat_sys, dict) else False
+    raison_sys = etat_sys.get("raison", "—") if isinstance(etat_sys, dict) else "—"
+    st.markdown(
+        f"- **Événements critiques surveillés** : `CRASH_BOUCLE_PRINCIPALE`, `REJET_ORDRE_REPETE`, `PERTE_ACCES_API`, `KILL_SWITCH_OU_PERTE_JOURNALIERE`\n"
+        f"- **Canaux configurés** : Telegram, Webhook, E-mail (SMTP)\n"
+        f"- **État Kill-Switch local** : `{'VERROUILLÉ' if kill_actif else 'ARMÉ / NORMAL'}` — Motif : `{raison_sys}`"
+    )
 
 
 def formater_date_maj_courte(maj_str):
@@ -1350,6 +1588,8 @@ with st.sidebar:
         [
             "📦 Suivi des Slots (Prix & Tendance)",
             "🧪 Analyse et Simulation",
+            "📡 Observabilité & Latence",
+            "📘 README Technique",
             "⚙️ Maintenance & Kill-Switch",
         ],
     )
@@ -1569,6 +1809,16 @@ with zone_principale.container():
             agents_source=agents_decisions,
             mode_ac_source=mode_anti_crise_actif,
         )
+
+    elif menu_selection == "📡 Observabilité & Latence":
+        rendre_observabilite_et_latence(
+            base_dir=BASE_DIR,
+            api_base_url=os.getenv("API_URL", "https://robot-trading-ala5.onrender.com"),
+            worker_base_url=URL_API_VPS_BASE,
+        )
+
+    elif menu_selection == "📘 README Technique":
+        rendre_onglet_readme_technique()
 
     elif menu_selection == "⚙️ Maintenance & Kill-Switch":
         st.subheader("🛠️ Panneau Options Avancées & Maintenance")
